@@ -28,23 +28,18 @@ yarn
 yarn build
 ```
 
-This example runs against a **local MagicBlock cluster** — a base Solana validator plus an Ephemeral Rollup, fronted by the Query Filtering Service. Start it in one terminal and leave it running:
+Run the Rust test suite in `tests-magicsvm-rs/` in-process with [MagicSVM](https://github.com/magicblock-labs/magicsvm):
 
 ```bash
-yarn setup
+yarn test
 ```
 
-`yarn setup` runs `SETUP_ONLY=1 ./scripts/test-locally.sh crank-counter` from the repo root: it builds this example, boots the validators, and holds them until you press a key.
+MagicSVM simulates the base layer and the Ephemeral Rollup in one process: no validators, no
+network. The suite delegates the counter, schedules an increment crank on the
+Ephemeral Rollup, warps through its deadlines, and checks that every run
+increments the counter and that the result commits back to the base layer.
 
-Then, in a second terminal, run this example's tests against that cluster:
-
-```bash
-yarn test:local
-```
-
-`test:local` sources `scripts/local-env.sh` so the SDK targets the local cluster (without it the tests fall back to devnet).
-
-> Tip: to build and run **every** example end-to-end (what CI does), run the repo-root `./scripts/test-locally.sh` directly.
+`yarn test` runs `cargo +stable test`: MagicSVM needs a newer Rust than the 1.89 toolchain used for program builds.
 
 ## ⏱️ Scheduling a Crank
 
@@ -96,4 +91,4 @@ pub fn increment(ctx: Context<Increment>) -> Result<()> {
 
 Calling `increment` directly fails with `IncorrectAuthority`. This replaces the deprecated check that the legacy crank signer PDA (`b"crank-executor"`) signed the instruction.
 
-Running the cranks locally needs `ephemeral-validator` 2.0 or newer, which ships `hydra-cranker`; `scripts/test-locally.sh` starts it with the stack.
+MagicSVM does not run Hydra cranks yet, so the test loads the Hydra ephemeral program from `tests-magicsvm-rs/fixtures/` and plays the cranker: it sends `Trigger` followed by `increment`, and checks that a direct or appended `increment` is rejected.

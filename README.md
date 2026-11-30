@@ -9,6 +9,12 @@ Read more about Ephemeral Rollups [here](https://docs.magicblock.gg/EphemeralRol
 
 > To view integrated demos for specific usecases, please look at [MagicBlock Starter Kits](https://github.com/magicblock-labs/starter-kits).
 
+> Building with an AI coding agent? Install the [MagicBlock Dev Skill](https://github.com/magicblock-labs/magicblock-dev-skill) so Claude Code, Cursor, Codex, or another agent knows the delegation, commit, VRF, and private payment patterns used in these examples:
+>
+> ```bash
+> npx skills add magicblock-labs/magicblock-dev-skill
+> ```
+
 After cloning, initialize the optional Private Payments example submodule:
 
 ```bash
@@ -277,12 +283,24 @@ End-to-end app templates you can fork and build on.
 <p><em>MagicBlock VRF gachapon demo that mints a Metaplex Core NFT reward.</em></p>
 </blockquote>
 </td>
+<td valign="top" width="33%">
+<blockquote>
+<p><strong><a href="./gasless-starter/anchor/">⛽ Gasless Starter / Anchor</a></strong></p>
+<p>
+<img src="https://img.shields.io/badge/Anchor-5243AA?style=flat-square" alt="Anchor"/>
+<img src="https://img.shields.io/badge/Payments%20API-0ea5e9?style=flat-square" alt="Payments API"/>
+</p>
+<p><em>Make your program gasless: Payments API deposits and withdrawals, free ER transactions from a 0-SOL wallet. Tip jar example.</em></p>
+<p>🌐 <a href="https://gasless-starter.vercel.app">Live demo</a></p>
+</blockquote>
+</td>
 </tr>
 </table>
 
 ## 🌐 Live Demos
 
-Deployed frontends for the examples that ship a UI.
+Deployed frontends for the examples that ship a UI. See [DEMOS.md](./DEMOS.md) for a recorded
+walkthrough of each one.
 
 | Example | Live demo |
 | ------- | --------- |
@@ -294,59 +312,30 @@ Deployed frontends for the examples that ship a UI.
 | [Binary Prediction / Anchor](./binary-prediction/anchor/) | https://binary-prediction.magicblock.app |
 | [Rewards (Delegated VRF) / Anchor](./rewards-delegated-vrf/anchor/) | https://magicblock-rewards-dashboard.vercel.app |
 | [Rock Paper Scissor / Anchor](./rock-paper-scissor/anchor/) | https://rps-example.magicblock.app |
+| [Gasless Starter / Anchor](./gasless-starter/anchor/) | https://gasless-starter.vercel.app |
 
 ## Testing
 
-To run local tests for any example project, use the following steps:
-
-1. **Install Dependencies (Local nodes + example directory):**
-
-   ```bash
-   npm install -g @magicblock-labs/ephemeral-validator@latest
-   cd <example-directory>
-   yarn install
-   ```
-
-2. **Setup local nodes:**
-
-   ```bash
-   yarn setup
-   ```
-
-3. **Run Tests Locally:**
-   ```bash
-   yarn test:local
-   ```
-
-**Example:** To test the `pinocchio-roll-dice` example:
+Every example tests in-process with [MagicSVM](https://github.com/magicblock-labs/magicsvm): a base
+layer and an Ephemeral Rollup in one process, no validators and no network.
 
 ```bash
-cd roll-dice/pinocchio
+cd <example-directory>
 yarn build
-yarn test:local
+yarn test
 ```
 
-### Local nodes
+Each example's suite is Rust, in `tests-magicsvm-rs/`; shared helpers are in `test-utils/rust`.
+`yarn test` runs `cargo +stable test`, since MagicSVM needs a newer Rust than the 1.89 toolchain
+used for program builds. To run every MagicSVM example from the repo root:
 
-Setting up local nodes:
-
-- A Solana Test Validator preloaded with all the needed programs to work with ER.
-- A local Ephemeral Rollup.
-- The Query Filtering Service that replicates the privacy logic happening on TEE nodes, without hardware attestation.
-
-```mermaid
-graph LR
-  User((User))
-  SN["Solana Node:8899"]
-  ER["Ephemeral Rollup:7799"]
-  QFS["Query Filtering Service:6699"]
-
-  SN <--> ER
-  ER <--> QFS
-  QFS <--> User
+```bash
+bash scripts/test-magicsvm.sh              # every example
+bash scripts/test-magicsvm.sh spl-tokens   # one example (substring match)
 ```
 
-Set the endpoint to the QFS if you want to test privacy features, or to the ER directly otherwise.
+CI runs the same suites: `.github/workflows/test-magicsvm.yml` checks formatting once and runs one
+MagicSVM job per example, from the list in `scripts/projects.sh`.
 
 ## Backward Compatibility
 
