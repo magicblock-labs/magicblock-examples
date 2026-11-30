@@ -1,13 +1,16 @@
 use {
-    anchor_lang::{prelude::Pubkey, system_program, Id},
-    crank_counter::{
-        accounts, crank_seed, instruction, ScheduleIncrementArgs, COUNTER_SEED,
-        HYDRA_EPHEMERAL_PROGRAM_ID, INSTRUCTIONS_SYSVAR_ID,
+    anchor_lang::{
+        prelude::{Instructions, Pubkey, Rent},
+        solana_program::sysvar::SysvarId,
+        system_program, Id,
     },
+    crank_counter::{accounts, instruction, ScheduleIncrementArgs, COUNTER_SEED},
     ephemeral_rollups_sdk::{
         consts::{EPHEMERAL_VAULT_ID, MAGIC_PROGRAM_ID},
         crank::hydra::find_ephemeral_crank_pda,
+        ephemeral_accounts::rent as ephemeral_rent,
     },
+    hydra_api::state::{crank_account_size, region_len_for},
     magicsvm::{MagicSVM, TransactionTarget},
     solana_address::Address,
     solana_clock::Clock,
@@ -25,8 +28,6 @@ use {
     },
 };
 
-/// Hydra `Trigger` discriminator.
-const HYDRA_TRIGGER: u8 = 1;
 const INTERVAL_SLOTS: u64 = 2;
 const ITERATIONS: u64 = 3;
 
@@ -58,7 +59,7 @@ fn increment_ix(counter: Pubkey) -> Instruction {
         instruction::Increment {},
         accounts::Increment {
             counter,
-            instructions_sysvar: INSTRUCTIONS_SYSVAR_ID,
+            instructions_sysvar: Instructions::id(),
         },
     )
 }
@@ -66,12 +67,12 @@ fn increment_ix(counter: Pubkey) -> Instruction {
 /// What a Hydra cranker sends: `Trigger` followed by the crank's scheduled instructions.
 fn trigger_ix(crank: Pubkey, cranker: Pubkey) -> Instruction {
     Instruction::new_with_bytes(
-        as_address(HYDRA_EPHEMERAL_PROGRAM_ID),
-        &[HYDRA_TRIGGER],
+        hydra_api::ephemeral::ID,
+        &[hydra_api::ix::TRIGGER],
         vec![
             AccountMeta::new(as_address(crank), false),
             AccountMeta::new(as_address(cranker), true),
-            AccountMeta::new_readonly(as_address(INSTRUCTIONS_SYSVAR_ID), false),
+            AccountMeta::new_readonly(as_address(Instructions::id()), false),
         ],
     )
 }
@@ -113,7 +114,7 @@ fn increment_only_runs_from_the_counter_crank() {
     );
     add_program(
         &mut svm,
-        as_address(HYDRA_EPHEMERAL_PROGRAM_ID),
+        hydra_api::ephemeral::ID,
         concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/hydra_ephemeral.so"),
     );
     let user = as_pubkey(&payer.pubkey());
@@ -133,6 +134,14 @@ fn increment_only_runs_from_the_counter_crank() {
             },
         ),
         "initialize",
+    );
+    // Rent-exempt counter + exactly one crank's ephemeral rent: the scheduled
+    // `increment` has 2 accounts and an 8-byte discriminator.
+    let counter_size = 8 + 8 + 32;
+    let crank_rent = ephemeral_rent(crank_account_size(region_len_for(2, 8)) as u32);
+    assert_eq!(
+        svm.get_balance(&counter_address),
+        Some(Rent::default().minimum_balance(counter_size) + crank_rent)
     );
     let mut delegate = ix(
         instruction::Delegate {},
@@ -170,8 +179,8 @@ fn increment_only_runs_from_the_counter_crank() {
     );
 
     // The delegated counter sponsors the crank: `[b"crank", counter, seed]`.
-    let task_id = 1;
-    let crank = as_pubkey(&find_ephemeral_crank_pda(&counter.to_bytes(), &crank_seed(task_id)).0);
+    let seed = [1; 32];
+    let crank = as_pubkey(&find_ephemeral_crank_pda(&counter.to_bytes(), &seed).0);
     send_ix(
         &mut svm,
         TransactionTarget::Ephemeral,
@@ -179,7 +188,7 @@ fn increment_only_runs_from_the_counter_crank() {
         ix(
             instruction::ScheduleIncrement {
                 args: ScheduleIncrementArgs {
-                    task_id,
+                    seed,
                     interval_slots: INTERVAL_SLOTS,
                     iterations: ITERATIONS,
                 },
@@ -190,12 +199,19 @@ fn increment_only_runs_from_the_counter_crank() {
                 crank,
                 vault: EPHEMERAL_VAULT_ID,
                 magic_program: MagicProgram::id(),
-                hydra_program: HYDRA_EPHEMERAL_PROGRAM_ID,
+                hydra_program: as_pubkey(&hydra_api::ephemeral::ID),
             },
         ),
         "schedule_increment",
     );
     assert_eq!(MagicProgram::id(), MAGIC_PROGRAM_ID);
+    // The counter paid exactly the crank's rent, and has nothing left over.
+    assert_eq!(
+        svm.get_account_for(TransactionTarget::Ephemeral, &counter_address)
+            .unwrap()
+            .lamports,
+        Rent::default().minimum_balance(counter_size)
+    );
     let first_run = ephemeral_slot(&svm) + INTERVAL_SLOTS;
     let crank_run = [trigger_ix(crank, user), increment_ix(counter)];
 

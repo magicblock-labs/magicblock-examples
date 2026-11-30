@@ -1,4 +1,5 @@
 use anchor_lang::prelude::*;
+use anchor_lang::solana_program::sysvar::SysvarId;
 use anchor_lang::system_program::{transfer, Transfer};
 use ephemeral_rollups_sdk::anchor::{commit, delegate, ephemeral};
 use ephemeral_rollups_sdk::consts::{EPHEMERAL_VAULT_ID, MAGIC_PROGRAM_ID};
@@ -7,28 +8,18 @@ use ephemeral_rollups_sdk::crank::hydra::{
     ephemeral as hydra_cpi, find_ephemeral_crank_pda, require_hydra_crank, CreateArgs,
 };
 use ephemeral_rollups_sdk::ephem::MagicIntentBundleBuilder;
+use ephemeral_rollups_sdk::ephemeral_accounts::rent as ephemeral_rent;
 use hydra_api::instruction::{SchedMeta, ScheduledIx};
+use hydra_api::state::{crank_account_size, region_len_for};
 
 declare_id!("6avjV8kWVhVf2NX6ZeE7SaqyqjRnCD6JDwhiUH6yFymz");
 
 pub const COUNTER_SEED: &[u8] = b"counter";
 
-/// Lamports the counter keeps to sponsor its crank's ephemeral rent on the ER
-/// (a crank account is a few hundred bytes; this covers 1 KiB).
-pub const CRANK_SPONSOR_LAMPORTS: u64 = ephemeral_rollups_sdk::ephemeral_accounts::rent(1024);
-
-/// Instructions sysvar, read by `increment` to verify its caller.
-pub const INSTRUCTIONS_SYSVAR_ID: Pubkey =
-    Pubkey::from_str_const("Sysvar1nstructions1111111111111111111111111");
-
-/// Hydra program that runs cranks inside the Ephemeral Rollup.
-pub const HYDRA_EPHEMERAL_PROGRAM_ID: Pubkey =
-    Pubkey::from_str_const("eHyd5BU8QffvHi4GnXwxrK4WpS7pM2x9UGKHBWii7mf");
-
 #[derive(AnchorSerialize, AnchorDeserialize)]
 pub struct ScheduleIncrementArgs {
-    /// Arbitrary id: the crank PDA is `[b"crank", counter, crank_seed(task_id)]`.
-    pub task_id: u64,
+    /// Arbitrary crank seed: the crank PDA is `[b"crank", counter, seed]`.
+    pub seed: [u8; 32],
     /// Ephemeral Rollup slots between executions.
     pub interval_slots: u64,
     /// Number of times to execute the increment.
@@ -42,16 +33,25 @@ pub mod anchor_counter {
 
     /// Initialize the counter and fund it to sponsor its crank on the ER.
     pub fn initialize(ctx: Context<Initialize>) -> Result<()> {
-        transfer(
-            CpiContext::new(
-                ctx.accounts.system_program.key(),
-                Transfer {
-                    from: ctx.accounts.user.to_account_info(),
-                    to: ctx.accounts.counter.to_account_info(),
-                },
-            ),
-            CRANK_SPONSOR_LAMPORTS,
-        )?;
+        // The counter pays the crank's ephemeral rent on the ER, where the user's
+        // wallet cannot, so top it up here with exactly what that crank costs.
+        let counter_info = ctx.accounts.counter.to_account_info();
+        let (metas, data) = scheduled_increment(&counter_info.key());
+        let needed =
+            Rent::get()?.minimum_balance(counter_info.data_len()) + crank_rent(&metas, &data);
+        let missing = needed.saturating_sub(counter_info.lamports());
+        if missing > 0 {
+            transfer(
+                CpiContext::new(
+                    ctx.accounts.system_program.key(),
+                    Transfer {
+                        from: ctx.accounts.user.to_account_info(),
+                        to: counter_info,
+                    },
+                ),
+                missing,
+            )?;
+        }
 
         let counter = &mut ctx.accounts.counter;
         counter.count = 0;
@@ -87,7 +87,7 @@ pub mod anchor_counter {
         ctx: Context<ScheduleIncrement>,
         args: ScheduleIncrementArgs,
     ) -> Result<()> {
-        let seed = crank_seed(args.task_id);
+        let seed = args.seed;
         let (expected_crank, _) =
             find_ephemeral_crank_pda(&ctx.accounts.counter.key().to_bytes(), &seed);
         require_keys_eq!(
@@ -96,13 +96,7 @@ pub mod anchor_counter {
             ErrorCode::ConstraintSeeds
         );
 
-        // The scheduled `increment`. Hydra rejects signers in scheduled instructions,
-        // and the crank PDA must not be listed: the instructions sysvar authenticates it.
-        let increment_data = anchor_lang::InstructionData::data(&crate::instruction::Increment {});
-        let increment_metas = [
-            SchedMeta::writable(ctx.accounts.counter.key().to_bytes()),
-            SchedMeta::readonly(INSTRUCTIONS_SYSVAR_ID.to_bytes()),
-        ];
+        let (increment_metas, increment_data) = scheduled_increment(&ctx.accounts.counter.key());
 
         hydra_cpi::create(
             &ctx.accounts.counter.to_account_info(),
@@ -162,11 +156,22 @@ pub mod anchor_counter {
     }
 }
 
-/// Hydra crank seeds are 32 bytes; this example derives them from a numeric task id.
-pub fn crank_seed(task_id: u64) -> [u8; 32] {
-    let mut seed = [0u8; 32];
-    seed[..8].copy_from_slice(&task_id.to_le_bytes());
-    seed
+/// The instruction the crank runs: `increment`. Hydra rejects signers in scheduled
+/// instructions, and the crank PDA must not be listed: the instructions sysvar
+/// authenticates it.
+fn scheduled_increment(counter: &Pubkey) -> ([SchedMeta; 2], Vec<u8>) {
+    (
+        [
+            SchedMeta::writable(counter.to_bytes()),
+            SchedMeta::readonly(Instructions::id().to_bytes()),
+        ],
+        anchor_lang::InstructionData::data(&crate::instruction::Increment {}),
+    )
+}
+
+/// Ephemeral rent of a crank account holding one scheduled instruction.
+fn crank_rent(metas: &[SchedMeta], data: &[u8]) -> u64 {
+    ephemeral_rent(crank_account_size(region_len_for(metas.len(), data.len())) as u32)
 }
 
 #[derive(Accounts)]
@@ -194,7 +199,7 @@ pub struct Increment<'info> {
     #[account(mut, seeds = [COUNTER_SEED], bump)]
     pub counter: Account<'info, Counter>,
     /// CHECK: Instructions sysvar, read to verify the Hydra crank caller.
-    #[account(address = INSTRUCTIONS_SYSVAR_ID)]
+    #[account(address = Instructions::id())]
     pub instructions_sysvar: UncheckedAccount<'info>,
 }
 
@@ -232,6 +237,6 @@ pub struct ScheduleIncrement<'info> {
     #[account(address = MAGIC_PROGRAM_ID)]
     pub magic_program: UncheckedAccount<'info>,
     /// CHECK: Hydra ephemeral program, invoked via CPI.
-    #[account(address = HYDRA_EPHEMERAL_PROGRAM_ID)]
+    #[account(address = hydra_api::ephemeral::ID)]
     pub hydra_program: UncheckedAccount<'info>,
 }

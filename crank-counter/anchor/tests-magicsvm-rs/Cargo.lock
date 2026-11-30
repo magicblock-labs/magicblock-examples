@@ -1043,6 +1043,7 @@ dependencies = [
  "anchor-lang",
  "crank-counter",
  "ephemeral-rollups-sdk 0.18.0 (git+https://github.com/magicblock-labs/ephemeral-rollups-sdk.git?rev=6e13c390184640494c5430d8473df3d94cc765ee)",
+ "hydra-api",
  "magicsvm",
  "solana-address 2.6.1",
  "solana-clock 3.1.1",

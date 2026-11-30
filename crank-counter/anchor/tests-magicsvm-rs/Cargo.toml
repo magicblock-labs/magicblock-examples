@@ -13,6 +13,7 @@ crank-counter = { path = "../programs/crank-counter", features = ["no-entrypoint
 ephemeral-rollups-sdk = { git = "https://github.com/magicblock-labs/ephemeral-rollups-sdk.git", rev = "6e13c390184640494c5430d8473df3d94cc765ee", features = ["anchor", "crank"] }
 magicsvm = "0.3.1"
 test-utils = { path = "../../../test-utils/rust", features = ["anchor"] }
+hydra-api = "0.2"
 solana-address = "~2.6.1"
 solana-clock = "3"
 solana-instruction = { version = "~3.4.0", features = ["bincode"] }
