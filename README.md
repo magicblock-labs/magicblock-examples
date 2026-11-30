@@ -189,7 +189,7 @@ Focused demos of individual capabilities — on-curve delegation, actions, ephem
 <img src="https://img.shields.io/badge/Anchor-5243AA?style=flat-square" alt="Anchor"/>
 <img src="https://img.shields.io/badge/Crank-d97706?style=flat-square" alt="Crank"/>
 </p>
-<p><em>Counter driven by MagicBlock's scheduled crank system.</em></p>
+<p><em>Counter driven by a Hydra crank that verifies its caller.</em></p>
 </blockquote>
 </td>
 <td valign="top" width="33%">
