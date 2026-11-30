@@ -2,11 +2,25 @@ import * as anchor from "@coral-xyz/anchor";
 import { BN, Program, web3 } from "@coral-xyz/anchor";
 import { AnchorCounter } from "../target/types/anchor_counter";
 import { LAMPORTS_PER_SOL } from "@solana/web3.js";
-import { MAGIC_PROGRAM_ID } from "@magicblock-labs/ephemeral-rollups-sdk";
+import {
+  MAGIC_PROGRAM_ID,
+  EPHEMERAL_VAULT_ID,
+} from "@magicblock-labs/ephemeral-rollups-sdk";
 import idl from "../target/idl/anchor_counter.json";
 import { expect } from "chai";
 
 const COUNTER_SEED = "counter";
+// Hydra program that runs cranks inside the Ephemeral Rollup.
+const HYDRA_EPHEMERAL_PROGRAM_ID = new web3.PublicKey(
+  "eHyd5BU8QffvHi4GnXwxrK4WpS7pM2x9UGKHBWii7mf",
+);
+
+// Mirrors `crank_seed` in the program: task id as u64 LE, zero-padded to 32 bytes.
+function crankSeed(taskId: number): Buffer {
+  const seed = Buffer.alloc(32);
+  seed.writeBigUInt64LE(BigInt(taskId));
+  return seed;
+}
 
 describe("crank-counter", () => {
   // Configure the client to use the local cluster.
@@ -91,26 +105,58 @@ describe("crank-counter", () => {
     console.log(`[Base Layer] Delegate txHash: ${txHash}`);
   });
 
+  it("Reject direct increment on ER", async () => {
+    // `increment` may only run as the scheduled instruction of the counter's crank.
+    let failed = false;
+    try {
+      await programEphemeral.methods
+        .increment()
+        .accounts({})
+        .rpc({ commitment: "confirmed" });
+    } catch (e) {
+      failed = true;
+      console.log(`[ER] Direct increment rejected: ${(e as Error).message}`);
+    }
+    expect(failed).to.equal(true);
+  });
+
   it("Schedule increment counter on ER", async () => {
+    // Task ID is arbitrary; it seeds the crank PDA. Use a fresh one per run so reruns
+    // against a long-lived cluster do not collide with an existing crank.
+    const taskId = Date.now();
+    const ITERATIONS = 3;
+    const [crankPDA] = web3.PublicKey.findProgramAddressSync(
+      // The counter sponsors the crank, so it is part of the crank PDA seeds.
+      [Buffer.from("crank"), counterPDA.toBuffer(), crankSeed(taskId)],
+      HYDRA_EPHEMERAL_PROGRAM_ID,
+    );
+    console.log("Crank PDA: ", crankPDA.toString());
+
     const txHash = await programEphemeral.methods
       .scheduleIncrement({
-        taskId: new BN(1), // Task ID can be arbitrary, used mostly to cancel cranks.
-        executionIntervalMillis: new BN(1000), // Milliseconds between executions.
-        iterations: new BN(3), // Number of times to execute the task.
+        taskId: new BN(taskId),
+        intervalSlots: new BN(10), // Ephemeral Rollup slots between executions.
+        iterations: new BN(ITERATIONS), // Number of times to execute the task.
       })
-      .accounts({
-        magicProgram: MAGIC_PROGRAM_ID,
+      .accountsPartial({
         payer: providerEphemeralRollup.wallet.publicKey,
-        program: program.programId,
+        counter: counterPDA,
+        crank: crankPDA,
+        vault: EPHEMERAL_VAULT_ID,
+        magicProgram: MAGIC_PROGRAM_ID,
+        hydraProgram: HYDRA_EPHEMERAL_PROGRAM_ID,
       })
       .rpc({ skipPreflight: true, commitment: "confirmed" });
     console.log(`[ER] Schedule Increment txHash: ${txHash}`);
 
-    const timeout = 10_000; // 10 seconds max wait
+    let counter = await programEphemeral.account.counter.fetch(counterPDA);
+    expect(counter.crank.toString()).to.equal(crankPDA.toString());
+
+    const timeout = 20_000; // 20 seconds max wait
     const pollInterval = 100;
     const startTime = Date.now();
-    let counter = await programEphemeral.account.counter.fetch(counterPDA);
-    while (counter.count.toNumber() < 2) {
+    // Every run passes `increment`'s crank verification.
+    while (counter.count.toNumber() < ITERATIONS) {
       if (Date.now() - startTime > timeout) {
         throw new Error("Timed out waiting for counter to increment");
       }

@@ -48,25 +48,52 @@ yarn test:local
 
 ## ⏱️ Scheduling a Crank
 
-This example schedules an instruction to run automatically on the Ephemeral Rollup. After delegating the counter PDA, the program's `schedule_increment` instruction CPIs into the MagicBlock magic program with a `ScheduleTask`, which repeatedly invokes `increment` on a fixed interval for a number of iterations — no client transaction needed per tick.
+This example schedules an instruction to run automatically on the Ephemeral Rollup with a [Hydra](https://github.com/magicblock-labs/hydra) crank. After delegating the counter PDA, `schedule_increment` CPIs into the Hydra ephemeral program to create a crank that calls `increment` every `interval_slots` ER slots, for `iterations` runs — no client transaction needed per tick.
+
+The delegated counter sponsors the crank's ephemeral rent (it is funded with `CRANK_SPONSOR_LAMPORTS` in `initialize`), so the crank PDA is `[b"crank", counter, seed]` under the Hydra ephemeral program. The program stores that address in the counter:
 
 ```rust
-pub fn schedule_increment(
-    ctx: Context<ScheduleIncrement>,
-    args: ScheduleIncrementArgs, // task_id, execution_interval_millis, iterations
-) -> Result<()> {
-    let increment_ix = Instruction {
-        program_id: crate::ID,
-        accounts: vec![AccountMeta::new(ctx.accounts.counter.key(), false)],
-        data: anchor_lang::InstructionData::data(&crate::instruction::Increment {}),
-    };
+let (expected_crank, _) = find_ephemeral_crank_pda(&counter.key().to_bytes(), &seed);
 
-    let ix_data = bincode::serialize(&MagicBlockInstruction::ScheduleTask(ScheduleTaskArgs {
-        task_id: args.task_id,
-        execution_interval_millis: args.execution_interval_millis,
-        iterations: args.iterations,
-        instructions: vec![increment_ix],
-    }))?;
-    // ... CPI into MAGIC_PROGRAM_ID with the serialized ScheduleTask
+hydra_cpi::create(
+    &counter, &crank, &vault, &magic_program,
+    &CreateArgs {
+        seed,
+        authority: payer.key().to_bytes(), // can cancel the crank
+        start_slot: Clock::get()?.slot + args.interval_slots,
+        interval_slots: args.interval_slots,
+        remaining: args.iterations,
+        priority_tip: 0,
+        cu_limit: 0,
+        scheduled: &[ScheduledIx {
+            program_id: crate::ID.to_bytes(),
+            // No signers allowed, and do not list the crank PDA itself.
+            metas: &[
+                SchedMeta::writable(counter.key().to_bytes()),
+                SchedMeta::readonly(INSTRUCTIONS_SYSVAR_ID.to_bytes()),
+            ],
+            data: &increment_data,
+        }],
+    },
+    &[&[COUNTER_SEED, &[bump]]], // the counter PDA signs as sponsor
+)?;
+counter.crank = crank.key();
+```
+
+## 🔐 Verifying the Crank
+
+`increment` is not permissionless: it only runs when executed by the counter's own crank. Hydra runs a crank as a top-level `Trigger` instruction followed by the scheduled instructions, so `increment` reads the instructions sysvar and checks that the preceding `Trigger` belongs to the expected crank:
+
+```rust
+use ephemeral_rollups_sdk::crank::hydra::require_hydra_crank;
+
+pub fn increment(ctx: Context<Increment>) -> Result<()> {
+    // `0` = first scheduled instruction of the crank.
+    require_hydra_crank(&ctx.accounts.instructions_sysvar, &ctx.accounts.counter.crank, 0)?;
+    // ...
 }
 ```
+
+Calling `increment` directly fails with `IncorrectAuthority`. This replaces the deprecated check that the legacy crank signer PDA (`b"crank-executor"`) signed the instruction.
+
+Running the cranks locally needs `ephemeral-validator` 2.0 or newer, which ships `hydra-cranker`; `scripts/test-locally.sh` starts it with the stack.

@@ -403,6 +403,7 @@ cleanup() {
   pkill -f "mb-test-validator" 2>/dev/null || true
   pkill -f "ephemeral-validator" 2>/dev/null || true
   pkill -f "query-filtering-service" 2>/dev/null || true
+  pkill -f "hydra-cranker" 2>/dev/null || true
   pkill -f "vrf-oracle" 2>/dev/null || true
   pkill -f "vrf-oracle-er" 2>/dev/null || true
   
@@ -710,8 +711,29 @@ if [ -z "$MB_STACK_BIN" ]; then
   exit 1
 fi
 echo "  Binary: $MB_STACK_BIN"
+
+# Hydra cranker: fires the ephemeral Hydra cranks examples create (crank-counter).
+# It pays trigger fees from its own keypair and delegates itself on the base layer
+# at startup, so give it a throwaway keypair funded through the base genesis.
+# Only stacks that ship hydra-cranker (ephemeral-validator >= 2.0) support --cranker.
+MB_STACK_FLAGS=(--reset)
+if command -v hydra-cranker >/dev/null 2>&1; then
+  CRANKER_DIR=$(mktemp -d)
+  solana-keygen new --no-bip39-passphrase --silent --force -o "$CRANKER_DIR/cranker.json" >/dev/null
+  CRANKER_PUBKEY=$(solana-keygen pubkey "$CRANKER_DIR/cranker.json")
+  printf '{"pubkey":"%s","account":{"lamports":100000000000,"data":["","base64"],"owner":"11111111111111111111111111111111","executable":false,"rentEpoch":18446744073709551615,"space":0}}\n' \
+    "$CRANKER_PUBKEY" > "$CRANKER_DIR/cranker-account.json"
+  PRELOAD_ARGS+=(--account "$CRANKER_PUBKEY" "$CRANKER_DIR/cranker-account.json")
+  MB_STACK_FLAGS+=(--cranker)
+  export MB_STACK_CRANKER_KEYPAIR="$CRANKER_DIR/cranker.json"
+  export HYDRA_CRANKER_BASE_RPC_URL="http://127.0.0.1:8899"
+  echo "  Hydra cranker: $CRANKER_PUBKEY"
+else
+  echo "  WARNING: 'hydra-cranker' not on PATH — Hydra cranks (crank-counter) will not fire."
+fi
+
 rm -rf ./magicblock-test-storage
-RUST_LOG=info "$MB_STACK_BIN" --reset "${PRELOAD_ARGS[@]}" > ./mb-stack.log 2>&1 < /dev/null &
+RUST_LOG=info "$MB_STACK_BIN" "${MB_STACK_FLAGS[@]}" "${PRELOAD_ARGS[@]}" > ./mb-stack.log 2>&1 < /dev/null &
 
 MB_STACK_PID=$!
 
